@@ -93,6 +93,7 @@ function manejarApi(req, res, urlPath, query) {
     return enviarJson(res, 200, { fichajes: lista });
   }
 
+  // Con código: lo usa fichar.html (celular del empleado, escaneó el QR de la pantalla).
   if (req.method === "POST" && urlPath === "/api/fichar") {
     return leerBody(req, (err, body) => {
       if (err) return enviarJson(res, 400, { ok: false, error: "body_invalido" });
@@ -101,25 +102,38 @@ function manejarApi(req, res, urlPath, query) {
       if (!c || c.codigo !== codigo || Date.now() >= c.expiraEn) {
         return enviarJson(res, 200, { ok: false, error: "codigo_invalido" });
       }
-      const abierto = fichajesServer.find((f) => f.empleadoId === empleadoId && !f.salida);
-      const ahora = new Date().toISOString();
-      if (abierto) {
-        abierto.salida = ahora;
-        return enviarJson(res, 200, { ok: true, tipo: "salida", hora: ahora, empleadoNombre });
-      }
-      fichajesServer.push({
-        id: "sf_" + ficharUid++,
-        localId,
-        empleadoId,
-        empleadoNombre,
-        entrada: ahora,
-        salida: null,
-      });
-      return enviarJson(res, 200, { ok: true, tipo: "entrada", hora: ahora, empleadoNombre });
+      return enviarJson(res, 200, toggleFichajeServer(localId, empleadoId, empleadoNombre));
+    });
+  }
+
+  // Sin código: lo usa la grilla de la tablet del local (ya es un dispositivo de confianza en el local).
+  if (req.method === "POST" && urlPath === "/api/fichar-directo") {
+    return leerBody(req, (err, body) => {
+      if (err) return enviarJson(res, 400, { ok: false, error: "body_invalido" });
+      const { localId, empleadoId, empleadoNombre } = body;
+      return enviarJson(res, 200, toggleFichajeServer(localId, empleadoId, empleadoNombre));
     });
   }
 
   enviarJson(res, 404, { error: "not_found" });
+}
+
+function toggleFichajeServer(localId, empleadoId, empleadoNombre) {
+  const abierto = fichajesServer.find((f) => f.empleadoId === empleadoId && !f.salida);
+  const ahora = new Date().toISOString();
+  if (abierto) {
+    abierto.salida = ahora;
+    return { ok: true, tipo: "salida", hora: ahora, empleadoNombre };
+  }
+  fichajesServer.push({
+    id: "sf_" + ficharUid++,
+    localId,
+    empleadoId,
+    empleadoNombre,
+    entrada: ahora,
+    salida: null,
+  });
+  return { ok: true, tipo: "entrada", hora: ahora, empleadoNombre };
 }
 
 http

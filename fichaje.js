@@ -1,43 +1,38 @@
 /* ---------------------------------------------------------------
    Saltoki OS — Fichaje (kiosco público) + tabs "Inicio" y "Fichaje" del panel.
+   Los fichajes viven en el servidor (no en localStorage) — es la única forma
+   de que la tablet (PIN) y el celular del empleado (QR) vean lo mismo.
 ------------------------------------------------------------------ */
 
-function ultimoFichajeAbierto(empleadoId) {
-  return state.fichajes.find((f) => f.empleadoId === empleadoId && !f.salida) || null;
-}
-
-function estaAdentro(empleadoId) {
-  return !!ultimoFichajeAbierto(empleadoId);
-}
-
-function toggleFichaje(empleadoId, localId) {
-  const abierto = ultimoFichajeAbierto(empleadoId);
-  if (abierto) {
-    abierto.salida = new Date().toISOString();
-    saveState();
-    return { tipo: "salida", hora: abierto.salida };
+async function fichajesDeHoyLocal(localId) {
+  try {
+    const res = await fetch("/api/fichajes/" + localId);
+    const data = await res.json();
+    return data.fichajes || [];
+  } catch (e) {
+    return [];
   }
-  const nuevo = { id: uid("fich"), empleadoId, localId, entrada: new Date().toISOString(), salida: null };
-  state.fichajes.push(nuevo);
-  saveState();
-  return { tipo: "entrada", hora: nuevo.entrada };
 }
 
-function fichajesDeHoyLocal(localId) {
-  const hoy = new Date().toDateString();
-  return state.fichajes
-    .filter((f) => f.localId === localId && new Date(f.entrada).toDateString() === hoy)
-    .sort((a, b) => new Date(b.entrada) - new Date(a.entrada));
+async function empleadosAdentroDeLocal(localId) {
+  const fichajes = await fichajesDeHoyLocal(localId);
+  const idsAdentro = new Set(fichajes.filter((f) => !f.salida).map((f) => f.empleadoId));
+  return empleadosDeLocal(localId).filter((e) => idsAdentro.has(e.id));
 }
 
-function empleadosAdentroDeLocal(localId) {
-  return empleadosDeLocal(localId).filter((e) => estaAdentro(e.id));
+async function toggleFichaje(empleado, localId) {
+  const res = await fetch("/api/fichar-directo", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ localId, empleadoId: empleado.id, empleadoNombre: empleado.nombre }),
+  });
+  return res.json();
 }
 
 /* ---------------- Kiosco público ---------------- */
 
-function empleadoTileHtml(e) {
-  const adentro = estaAdentro(e.id);
+function empleadoTileHtml(e, adentroSet) {
+  const adentro = adentroSet.has(e.id);
   const esGerente = e.rol === "gerente";
   return `
     <button type="button" class="emp-tile ${adentro ? "is-adentro" : ""} ${esGerente ? "is-gerente" : ""}" data-emp="${e.id}">
@@ -50,13 +45,14 @@ function empleadoTileHtml(e) {
   `;
 }
 
-function renderKiosco(app) {
+async function renderKiosco(app) {
   detenerModoPantalla();
   const local = localById(ui.kioscoLocalId);
   // El gerente siempre primero en la grilla, sin importar el orden en el que se hayan cargado los empleados.
   const empleados = empleadosDeLocal(local.id)
     .slice()
     .sort((a, b) => (a.rol === "gerente" ? 0 : 1) - (b.rol === "gerente" ? 0 : 1));
+
   app.innerHTML = `
     <div class="kiosco" style="--local-color:${local.color}">
       <header class="kiosco__header">
@@ -65,8 +61,8 @@ function renderKiosco(app) {
         <p>Tocá tu nombre para fichar entrada o salida.</p>
         <button type="button" class="btn btn--owner btn--sm" id="btnModoPantalla" style="margin-top:1rem;">📱 Fichar con el celular (QR)</button>
       </header>
-      <div class="kiosco__grid">
-        ${empleados.map(empleadoTileHtml).join("")}
+      <div class="kiosco__grid" id="kioscoGrid">
+        <p class="base-note">Cargando…</p>
       </div>
     </div>
   `;
@@ -76,7 +72,14 @@ function renderKiosco(app) {
     router();
   });
   app.querySelector("#btnModoPantalla").addEventListener("click", () => renderModoPantalla(app, local));
-  app.querySelectorAll(".emp-tile__gestion").forEach((link) => {
+
+  const fichajes = await fichajesDeHoyLocal(local.id);
+  const adentroSet = new Set(fichajes.filter((f) => !f.salida).map((f) => f.empleadoId));
+  const grid = document.getElementById("kioscoGrid");
+  if (!grid) return; // el usuario ya navegó a otra pantalla mientras esperábamos la respuesta
+  grid.innerHTML = empleados.map((e) => empleadoTileHtml(e, adentroSet)).join("");
+
+  grid.querySelectorAll(".emp-tile__gestion").forEach((link) => {
     link.addEventListener("click", (e) => {
       e.stopPropagation();
       const empleado = state.empleados.find((x) => x.id === link.dataset.gestion);
@@ -88,16 +91,17 @@ function renderKiosco(app) {
       });
     });
   });
-  app.querySelectorAll(".emp-tile").forEach((tile) => {
+  grid.querySelectorAll(".emp-tile").forEach((tile) => {
     tile.addEventListener("click", () => {
       const empleado = state.empleados.find((x) => x.id === tile.dataset.emp);
       pedirPin("PIN — " + empleado.nombre, () => {
-        const r = toggleFichaje(empleado.id, local.id);
-        toast(
-          (r.tipo === "entrada" ? "Entrada" : "Salida") + " registrada — " + empleado.nombre + " — " + fmtHora(r.hora),
-          r.tipo === "entrada" ? "good" : "info"
-        );
-        renderKiosco(app);
+        toggleFichaje(empleado, local.id).then((r) => {
+          toast(
+            (r.tipo === "entrada" ? "Entrada" : "Salida") + " registrada — " + empleado.nombre + " — " + fmtHora(r.hora),
+            r.tipo === "entrada" ? "good" : "info"
+          );
+          renderKiosco(app);
+        });
       });
     });
   });
@@ -161,12 +165,16 @@ async function renderModoPantalla(app, local) {
 /* ---------------- Panel: tab Inicio ---------------- */
 
 PANEL_TABS.push({ id: "inicio", label: "Inicio" });
-PANEL_RENDERERS.inicio = function renderInicio(el) {
+PANEL_RENDERERS.inicio = async function renderInicio(el) {
   const localId = ui.sesion.localId;
   const local = localById(localId);
-  const adentro = empleadosAdentroDeLocal(localId);
+  el.innerHTML = `<p class="base-note">Cargando…</p>`;
+
+  const adentro = await empleadosAdentroDeLocal(localId);
   const criticos = insumosPorEstadoDeLocal(localId, ["sinStock", "critico"]);
   const bajos = insumosPorEstadoDeLocal(localId, ["bajo"]);
+
+  if (ui.sesion.localId !== localId || ui.panelTab !== "inicio") return; // cambió de contexto mientras esperábamos
 
   el.innerHTML = `
     <div class="inicio-grid">
@@ -195,9 +203,13 @@ PANEL_RENDERERS.inicio = function renderInicio(el) {
 /* ---------------- Panel: tab Fichaje (gestión) ---------------- */
 
 PANEL_TABS.push({ id: "fichaje", label: "Fichaje" });
-PANEL_RENDERERS.fichaje = function renderFichajePanel(el) {
+PANEL_RENDERERS.fichaje = async function renderFichajePanel(el) {
   const localId = ui.sesion.localId;
-  const registros = fichajesDeHoyLocal(localId);
+  el.innerHTML = `<p class="base-note">Cargando…</p>`;
+
+  const registros = await fichajesDeHoyLocal(localId);
+
+  if (ui.sesion.localId !== localId || ui.panelTab !== "fichaje") return;
 
   el.innerHTML = `
     <div class="view-head">
@@ -211,7 +223,7 @@ PANEL_RENDERERS.fichaje = function renderFichajePanel(el) {
           ${registros.length ? registros.map((f) => {
             const emp = state.empleados.find((e) => e.id === f.empleadoId);
             return `<tr>
-              <td>${emp ? emp.nombre : "—"}</td>
+              <td>${f.empleadoNombre || (emp ? emp.nombre : "—")}</td>
               <td>${emp ? emp.puesto : "—"}</td>
               <td class="mono">${fmtHora(f.entrada)}</td>
               <td class="mono">${f.salida ? fmtHora(f.salida) : "—"}</td>
