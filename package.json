@@ -1,0 +1,13 @@
+{
+  "name": "saltoki-os",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Demo interna — presentismo y stock para Grupo Saltoki",
+  "main": "_server.js",
+  "scripts": {
+    "start": "node _server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}
